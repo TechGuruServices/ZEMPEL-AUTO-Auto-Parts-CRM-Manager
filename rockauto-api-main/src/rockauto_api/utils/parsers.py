@@ -174,6 +174,54 @@ class PartExtractor:
             return None
 
     @classmethod
+    def extract_listings(cls, soup) -> List[PartInfo]:
+        """Parse RockAuto catalog listing blocks (tbody.listing-inner).
+
+        Each block is ONE purchasable part: manufacturer, part number and
+        price live in the same block. The previous loose element extraction
+        emitted price / part-number / "Add to Cart" as separate rows, so no
+        row ever carried both a part number and its price and brand was
+        always null. Verified against live rockauto.com markup 2026-12-11
+        (e.g. SKP SK907722 $6.14, 1998 F-150 4.6L camshaft sensor).
+        """
+        parts: List[PartInfo] = []
+        for block in soup.select("tbody.listing-inner, div.listing-inner"):
+            mfr = block.select_one(".listing-final-manufacturer")
+            pn_el = block.select_one(".listing-final-partnumber")
+            if not pn_el:
+                continue
+            part_number = pn_el.get_text(strip=True)
+            if not part_number or part_number.lower() in ("unknown", "add to cart"):
+                continue
+            brand = mfr.get_text(strip=True) if mfr else None
+            # First non-zero dollar amount in the block is the each price;
+            # later amounts are core charge ($0.00) and line total.
+            price = None
+            for amt in re.findall(r"\$\s*([\d,]+\.\d{2})", block.get_text(" ")):
+                if float(amt.replace(",", "")) > 0:
+                    price = f"${amt}"
+                    break
+            info = block.select_one("a[href*='moreinfo.php']")
+            info_url = cls._format_url(info.get("href", "")) if info else None
+            img = block.select_one("img[src*='partimage'], img.listing-img")
+            image_url = cls._format_url(img.get("src", "")) if img else None
+            # Fitment/notes line, when present, is the descriptive text row.
+            note_el = block.select_one(".listing-text-row")
+            name = note_el.get_text(" ", strip=True) if note_el else ""
+            name = re.sub(r"\s+", " ", name).strip()[:200]
+            parts.append(PartInfo(
+                name=name or (f"{brand} {part_number}" if brand else part_number),
+                part_number=part_number,
+                price=price,
+                brand=brand,
+                url=info_url,
+                image_url=image_url,
+                info_url=info_url,
+                video_url=None,
+            ))
+        return parts
+
+    @classmethod
     def extract_video_url(cls, page_text: str, soup: BeautifulSoup) -> Optional[str]:
         """Extract video URL from page content."""
         try:
