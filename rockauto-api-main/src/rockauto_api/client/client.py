@@ -405,7 +405,7 @@ class RockAutoClient(BaseClient):
 
                     if text and len(text) > 2:
                         # Extract group name from href for API calls
-                        group_name = text.lower().replace(" ", "+").replace("&", "%26")
+                        group_name = text.lower().replace(" ", "+")
 
                         category = PartCategory(name=text, group_name=group_name, href=href)
                         categories.append(category)
@@ -426,6 +426,12 @@ class RockAutoClient(BaseClient):
         self, make: str, year: int, model: str, carcode: str, category_group_name: str
     ) -> VehiclePartsResult:
         """Get parts for a specific vehicle and category with caching."""
+        # Category slugs may arrive pre-encoded ("brake+%26+wheel+hub" from
+        # older category payloads, double-encoded by the frontend). Decode
+        # once here so groupname becomes "brake & wheel hub" either way;
+        # without this, every "&" category (Brake & Wheel Hub, Fuel & Air…)
+        # silently returned zero parts. See RECONCILIATION.md 2026-12-11.
+        category_group_name = urllib.parse.unquote(category_group_name)
         # Check cache first if enabled
         if self._part_cache and self.cache_config.enabled:
             cache_key = PartCache.generate_vehicle_cache_key(
@@ -611,6 +617,22 @@ class RockAutoClient(BaseClient):
                 html_content = result["html_fill_sections"]["navchildren[]"]
                 soup = BeautifulSoup(html_content, "html.parser")
 
+                # Preferred: one row per purchasable listing block
+                # (brand + part number + price together). Loose cell/link
+                # extraction below fragments a listing into separate
+                # price-only / number-only / "Add to Cart" rows.
+                parts = PartExtractor.extract_listings(soup)
+                if parts:
+                    return VehiclePartsResult(
+                        make=make.upper(),
+                        year=year,
+                        model=model.upper(),
+                        carcode=carcode,
+                        category=category_name,
+                        parts=parts,
+                        count=len(parts),
+                    )
+
                 # Look for table rows that contain actual part data with prices
                 rows = soup.find_all("tr")
                 for row in rows:
@@ -755,7 +777,7 @@ class RockAutoClient(BaseClient):
                         # For main page, look for single-level categories
                         if path_part and "," not in path_part:
                             # Create URL-safe group name
-                            group_name = path_part.replace(" ", "+").replace("&", "%26")
+                            group_name = path_part.replace(" ", "+")
 
                             category = ToolCategory(
                                 name=text,
@@ -775,7 +797,7 @@ class RockAutoClient(BaseClient):
 
                             if len(path_segments) == expected_segments:
                                 # Create URL-safe group name
-                                group_name = path_part.replace(" ", "+").replace("&", "%26")
+                                group_name = path_part.replace(" ", "+")
 
                                 category = ToolCategory(
                                     name=text,
@@ -1258,23 +1280,15 @@ class RockAutoClient(BaseClient):
             raise Exception(f"Failed to search part categories: {str(e)}")
 
     def _parse_parts_search_results(self, soup: BeautifulSoup) -> list[PartInfo]:
-        """Parse parts from search results page."""
-        parts = []
+        """Parse parts from search results page.
 
-        # Look for part results in tables or specific result containers
-        # This would need to be adapted based on the actual structure of results
-        result_tables = soup.find_all("table")
-
-        for table in result_tables:
-            rows = table.find_all("tr")
-            for row in rows:
-                cells = row.find_all(["td", "th"])
-                if len(cells) >= 3:  # Minimum cells for part data
-                    part_info = self._extract_part_from_search_row(row, cells)
-                    if part_info:
-                        parts.append(part_info)
-
-        return parts
+        Only real catalog listing blocks count. The previous version treated
+        every table row on the page as a part, so when RockAuto served its
+        login/CAPTCHA interstitial the API returned ~500 KB of scraped
+        login-form text as "Unknown Part" rows (live, 2026-12-11). A page
+        with no listing blocks is honestly zero results.
+        """
+        return PartExtractor.extract_listings(soup)
 
     def _extract_part_from_search_row(self, row, cells) -> Optional[PartInfo]:
         """Extract part information from a search result row."""

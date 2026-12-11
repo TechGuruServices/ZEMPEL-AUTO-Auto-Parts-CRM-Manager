@@ -488,15 +488,15 @@ async def get_categories(
         raise HTTPException(status_code=502, detail="Upstream service error")
 
 
-@app.get("/api/rockauto/parts/{make}/{year}/{model}/{carcode}")
+@app.get("/api/rockauto/parts/{make}/{year}/{model}/{carcode}/{category}")
 @limiter.limit("5/second")
 async def get_parts(
     make: str,
     year: int,
     model: str,
     carcode: str,
+    category: str,
     request: Request,
-    category: str = "",
     _auth: str = Depends(verify_auth_key),
     client: RockAutoClient = Depends(get_rockauto_client),
 ) -> dict:
@@ -558,17 +558,30 @@ async def search_by_name(
     if not q or len(q) < 2 or len(q) > 200:
         raise HTTPException(status_code=400, detail="Query 'q' must be 2-200 characters")
     try:
-        result = await client.what_is_part_called(q)
-        results_out = [
+        result = await client.search_parts_by_number(q)
+        parts_out = [
             {
-                "name": getattr(r, "name", "Unknown"),
-                "href": getattr(r, "href", ""),
-                "description": getattr(r, "description", ""),
+                "name": getattr(r, "name", None),
+                "part_number": getattr(r, "part_number", None),
+                "partNumber": getattr(r, "part_number", None),
+                "brand": getattr(r, "brand", None),
+                "price": getattr(r, "price", None),
+                "url": getattr(r, "url", None),
+                "description": getattr(r, "name", None),
             }
-            for r in (result.results if hasattr(result, "results") else [])
+            for r in (result.parts if hasattr(result, "parts") else [])
         ]
-        logger.info("search_completed", query=q, count=len(results_out))
-        return {"results": results_out, "count": len(results_out), "query": q}
+        logger.info("search_completed", query=q, count=len(parts_out))
+        # source/results/partNumber keys are the shape the frontend
+        # barcode-enhancer checks for; parts/part_number kept for catalog UI.
+        return {
+            "source": "live-rockauto",
+            "parts": parts_out,
+            "results": parts_out,
+            "count": len(parts_out),
+            "query": q,
+            "fetchedAt": datetime.now(timezone.utc).isoformat(),
+        }
     except Exception as exc:
         logger.error("search_failed", query=q, error=str(exc))
         if "captcha" in str(exc).lower():
